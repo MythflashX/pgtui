@@ -1,5 +1,43 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+
+/// Width of one indent level. Typing Tab inserts this many spaces, and pasted
+/// text is expanded to match.
+pub const TAB_WIDTH: usize = 4;
+
+/// Expand tabs to spaces and drop other control characters.
+///
+/// Every column calculation in the editor — cursor, selection, search,
+/// horizontal scroll — counts characters, and the renderer hands each one to
+/// ratatui as a single cell. A tab breaks that: the terminal advances to its
+/// own tab stop instead, so ratatui's picture of the screen drifts from the
+/// real one and its dirty-cell diffing leaves stale text behind. In practice
+/// pasted SQL smeared across the explorer. Normalising on input keeps the
+/// invariant "one char == one cell" true everywhere downstream.
+pub fn expand_tabs(text: &str, tab: usize) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut col = 0usize;
+    for c in text.chars() {
+        match c {
+            '\n' => {
+                out.push('\n');
+                col = 0;
+            }
+            '\t' => {
+                let n = tab - (col % tab);
+                out.extend(std::iter::repeat_n(' ', n));
+                col += n;
+            }
+            c if c.is_control() => {}
+            c => {
+                out.push(c);
+                col += 1;
+            }
+        }
+    }
+    out
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Normal,
@@ -327,7 +365,7 @@ impl Editor {
     pub fn paste_text(&mut self, text: &str) {
         self.push_undo();
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
-        self.insert_text_at_cursor(&text);
+        self.insert_text_at_cursor(&expand_tabs(&text, TAB_WIDTH));
     }
 
     // ---- motions ------------------------------------------------------------

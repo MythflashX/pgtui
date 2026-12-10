@@ -2,8 +2,52 @@ use base64::Engine;
 use ratatui::layout::Rect;
 use std::time::Duration;
 
-/// Copy text to the system clipboard via OSC 52 (works in most modern
-/// terminals, including over SSH).
+/// Copy text to the system clipboard, returning the backend that took it.
+///
+/// A native helper is tried first. OSC 52 is the portable path and the only one
+/// that survives SSH, but the terminal never replies, so a sequence that is
+/// dropped or truncated fails silently — that makes it the fallback rather than
+/// the default.
+pub fn copy_to_clipboard(text: &str) -> &'static str {
+    const HELPERS: &[(&str, &[&str])] = &[
+        ("wl-copy", &["--type", "text/plain"]),
+        ("xclip", &["-selection", "clipboard"]),
+        ("xsel", &["--clipboard", "--input"]),
+        ("pbcopy", &[]),
+    ];
+    for (bin, args) in HELPERS {
+        if run_helper(bin, args, text) {
+            return bin;
+        }
+    }
+    osc52_copy(text);
+    "OSC 52"
+}
+
+fn run_helper(bin: &str, args: &[&str], text: &str) -> bool {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let Ok(mut child) = Command::new(bin)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        if stdin.write_all(text.as_bytes()).is_err() {
+            let _ = child.wait();
+            return false;
+        }
+    }
+    // wl-copy forks a server to own the selection and the foreground process
+    // exits immediately, so this does not block for the life of the clipboard.
+    matches!(child.wait(), Ok(st) if st.success())
+}
+
+/// Copy via OSC 52 only. Kept separate so the terminal path can be forced.
 pub fn osc52_copy(text: &str) {
     use std::io::Write;
     let b64 = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());

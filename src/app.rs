@@ -14,9 +14,9 @@ use crate::db::{
 };
 use crate::editor::{Editor, EditorEvent, Mode};
 use crate::history::{self, HistoryEntry};
-use crate::results::Grid;
+use crate::results::{CopyFmt, Grid, SelMode};
 use crate::tree::{NodeKind, Tree};
-use crate::util::{human_duration, osc52_copy, quote_ident};
+use crate::util::{copy_to_clipboard, human_duration, quote_ident};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
@@ -135,12 +135,22 @@ pub struct App {
     pub results_rect: Rect,
     /// Pending 'g' prefix for gg in tree/results panes.
     pending_g: bool,
+    /// Grid geometry captured at render time: (column, x, width).
+    pub grid_cols: Vec<(usize, u16, u16)>,
+    /// Screen y of the grid's first data row.
+    pub grid_rows_y: u16,
+    /// Cell a mouse drag started from, so Drag can anchor the selection.
+    grid_drag_from: Option<(usize, usize)>,
+    /// Whether mouse capture is currently on. Turning it off hands the mouse
+    /// back to the terminal so its native click-drag selection works.
+    pub mouse_on: bool,
 }
 
 impl App {
     pub fn new(cfg: Config, db_tx: UnboundedSender<DbEvent>, startup_msg: Option<String>) -> Self {
         let names: Vec<String> = cfg.connections.iter().map(|c| c.name.clone()).collect();
         let vim = cfg.settings.vim_mode;
+        let mouse_on = cfg.settings.mouse;
         let mut history = history::load();
         let limit = cfg.settings.history_limit;
         if history.len() > limit {
@@ -181,6 +191,10 @@ impl App {
             editor_text_origin: (0, 0, 0),
             results_rect: Rect::default(),
             pending_g: false,
+            grid_cols: Vec::new(),
+            grid_rows_y: 0,
+            grid_drag_from: None,
+            mouse_on,
         };
         if let Some(msg) = startup_msg {
             app.set_status(msg, false);
@@ -265,6 +279,10 @@ impl App {
         }
         if key.code == KeyCode::F(9) {
             self.run_statement_under_cursor();
+            return;
+        }
+        if key.code == KeyCode::F(12) {
+            self.toggle_mouse();
             return;
         }
         if ctrl {
@@ -378,8 +396,9 @@ impl App {
         let ev = self.editor().handle_key(key);
         if let EditorEvent::Yanked(text) = ev {
             if !text.is_empty() {
-                osc52_copy(&text);
-                self.set_status("Yanked to clipboard", false);
+                let via = copy_to_clipboard(&text);
+                let lines = text.lines().count().max(1);
+                self.set_status(format!("Yanked {lines} line(s) via {via}"), false);
             }
         }
     }
@@ -447,7 +466,10 @@ impl App {
                 return;
             }
             KeyCode::Esc => {
-                self.focus = Focus::Editor;
+                match &mut self.grid {
+                    Some(g) if g.visual() => g.clear_visual(),
+                    _ => self.focus = Focus::Editor,
+                }
                 return;
             }
             KeyCode::Char(':') => {
@@ -507,20 +529,98 @@ impl App {
             KeyCode::Char('G') => grid.goto_bottom(),
             KeyCode::PageDown => grid.half_page(true),
             KeyCode::PageUp => grid.half_page(false),
-            KeyCode::Char('y') => {
-                if let Some(text) = grid.selected_cell_text() {
-                    osc52_copy(&text);
-                    self.set_status("Cell copied to clipboard", false);
+            KeyCode::Char('v') => {
+                if grid.visual() && grid.sel_mode == SelMode::Cell {
+                    grid.clear_visual();
+                } else {
+                    grid.start_visual(SelMode::Cell);
                 }
             }
-            KeyCode::Char('Y') => {
-                if let Some(text) = grid.selected_row_tsv() {
-                    osc52_copy(&text);
-                    self.set_status("Row copied to clipboard", false);
+            KeyCode::Char('V') => {
+                if grid.visual() && grid.sel_mode == SelMode::Row {
+                    grid.clear_visual();
+                } else {
+                    grid.start_visual(SelMode::Row);
                 }
+            }
+            KeyCode::Char('y') => self.yank_selection(CopyFmt::Tsv),
+            KeyCode::Char('Y') => self.yank_selection(CopyFmt::Csv),
+            KeyCode::Char('a') => {
+                // Select everything, so the whole result set is one keystroke
+                // away without dragging through thousands of rows.
+                grid.sel_row = 0;
+                grid.sel_col = 0;
+                grid.start_visual(SelMode::Cell);
+                grid.sel_row = grid.rs.rows.len().saturating_sub(1);
+                grid.sel_col = grid.rs.columns.len().saturating_sub(1);
+                grid.ensure_visible();
             }
             _ => {}
         }
+    }
+
+    /// Copy the grid selection and report what landed where.
+    fn yank_selection(&mut self, fmt: CopyFmt) {
+        let Some(grid) = &self.grid else { return };
+        let text = grid.selection_text(fmt);
+        if text.is_empty() {
+            self.set_status("Nothing to copy", true);
+            return;
+        }
+        let (rows, cols) = grid.selection_size();
+        let what = if rows == 1 && cols == 1 {
+            "cell".to_string()
+        } else {
+            format!("{rows}x{cols} cells")
+        };
+        let via = copy_to_clipboard(&text);
+        self.set_status(format!("Copied {what} via {via}"), false);
+    }
+
+    pub fn toggle_mouse(&mut self) {
+        self.mouse_on = !self.mouse_on;
+        if self.mouse_on {
+            self.set_status("Mouse capture ON — pgtui handles clicks", false);
+        } else {
+            self.set_status(
+                "Mouse capture OFF — drag to select with the terminal (F12 to re-enable)",
+                false,
+            );
+        }
+    }
+
+    /// Map a click to a grid cell. `extend` grows the selection from where the
+    /// drag began instead of moving the cursor.
+    fn grid_click(&mut self, x: u16, y: u16, extend: bool) {
+        if self.results_tab != ResultsTab::Results || y < self.grid_rows_y {
+            return;
+        }
+        let Some(&(ci, _, _)) = self
+            .grid_cols
+            .iter()
+            .find(|(_, cx, cw)| x >= *cx && x < *cx + *cw)
+        else {
+            return;
+        };
+        let rows_y = self.grid_rows_y;
+        let drag_from = self.grid_drag_from;
+        let Some(grid) = &mut self.grid else { return };
+        let row = (y - rows_y) as usize + grid.row_off;
+        if row >= grid.rs.rows.len() {
+            return;
+        }
+        if extend {
+            if grid.anchor.is_none() {
+                grid.anchor = drag_from;
+                grid.sel_mode = SelMode::Cell;
+            }
+        } else {
+            grid.clear_visual();
+            self.grid_drag_from = Some((row, ci));
+        }
+        grid.sel_row = row;
+        grid.sel_col = ci;
+        grid.ensure_visible();
     }
 
     fn filtered_history(&self) -> Vec<usize> {
@@ -568,7 +668,7 @@ impl App {
             }
             KeyCode::Char('y') => {
                 if let Some(&i) = filtered.get(self.history_sel) {
-                    osc52_copy(&self.history[i].sql.clone());
+                    copy_to_clipboard(&self.history[i].sql.clone());
                     self.set_status("Query copied to clipboard", false);
                 }
             }
@@ -1435,6 +1535,12 @@ impl App {
                     }
                 } else if hit(self.results_rect) {
                     self.focus = Focus::Results;
+                    self.grid_click(m.column, m.row, false);
+                }
+            }
+            MouseEventKind::Drag(_) => {
+                if hit(self.results_rect) {
+                    self.grid_click(m.column, m.row, true);
                 }
             }
             MouseEventKind::ScrollDown => self.mouse_scroll(pos, 3),

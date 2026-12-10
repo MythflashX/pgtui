@@ -10,6 +10,44 @@ pub struct ResultSet {
     pub truncated: bool,
 }
 
+/// What a visual selection spans.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelMode {
+    Cell,
+    Row,
+}
+
+/// Output shape for copied cells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopyFmt {
+    Tsv,
+    Csv,
+}
+
+impl CopyFmt {
+    fn sep(self) -> char {
+        match self {
+            CopyFmt::Tsv => '\t',
+            CopyFmt::Csv => ',',
+        }
+    }
+
+    /// TSV has no escape mechanism, so embedded separators become spaces;
+    /// CSV gets RFC-4180 quoting.
+    fn field(self, s: &str) -> String {
+        match self {
+            CopyFmt::Tsv => s.replace(['\t', '\n', '\r'], " "),
+            CopyFmt::Csv => {
+                if s.contains([',', '"', '\n', '\r']) {
+                    format!("\"{}\"", s.replace('"', "\"\""))
+                } else {
+                    s.to_string()
+                }
+            }
+        }
+    }
+}
+
 /// Scroll/selection state over a ResultSet.
 #[derive(Debug, Clone)]
 pub struct Grid {
@@ -21,6 +59,9 @@ pub struct Grid {
     pub widths: Vec<u16>,
     /// Viewport height in data rows, updated by the renderer.
     pub view_h: usize,
+    /// Fixed corner of a visual selection; None means "just the cursor cell".
+    pub anchor: Option<(usize, usize)>,
+    pub sel_mode: SelMode,
 }
 
 impl Grid {
@@ -34,6 +75,8 @@ impl Grid {
             col_off: 0,
             widths,
             view_h: 10,
+            anchor: None,
+            sel_mode: SelMode::Cell,
         }
     }
 
@@ -53,6 +96,84 @@ impl Grid {
                 .collect::<Vec<_>>()
                 .join("\t")
         })
+    }
+
+    pub fn start_visual(&mut self, mode: SelMode) {
+        self.anchor = Some((self.sel_row, self.sel_col));
+        self.sel_mode = mode;
+    }
+
+    pub fn clear_visual(&mut self) {
+        self.anchor = None;
+        self.sel_mode = SelMode::Cell;
+    }
+
+    pub fn visual(&self) -> bool {
+        self.anchor.is_some()
+    }
+
+    /// Inclusive ((row0, col0), (row1, col1)). With no anchor this is just the
+    /// cursor cell, so every caller can treat "no selection" as a 1x1 block.
+    pub fn selection_bounds(&self) -> ((usize, usize), (usize, usize)) {
+        let (ar, ac) = self.anchor.unwrap_or((self.sel_row, self.sel_col));
+        let (r0, r1) = (ar.min(self.sel_row), ar.max(self.sel_row));
+        let (c0, c1) = if self.anchor.is_some() && self.sel_mode == SelMode::Row {
+            (0, self.rs.columns.len().saturating_sub(1))
+        } else {
+            (ac.min(self.sel_col), ac.max(self.sel_col))
+        };
+        ((r0, c0), (r1, c1))
+    }
+
+    pub fn in_selection(&self, row: usize, col: usize) -> bool {
+        let ((r0, c0), (r1, c1)) = self.selection_bounds();
+        row >= r0 && row <= r1 && col >= c0 && col <= c1
+    }
+
+    /// Selected cells as text. A single cell copies bare (no header), which is
+    /// what you want when grabbing one id; anything larger gets a header row.
+    pub fn selection_text(&self, fmt: CopyFmt) -> String {
+        let ((r0, c0), (r1, c1)) = self.selection_bounds();
+        if self.rs.columns.is_empty() || self.rs.rows.is_empty() {
+            return String::new();
+        }
+        if r0 == r1 && c0 == c1 {
+            return self
+                .cell(r0, c0)
+                .map(|c| c.clone().unwrap_or_else(|| "NULL".into()))
+                .unwrap_or_default();
+        }
+        let sep = fmt.sep().to_string();
+        let mut out = String::new();
+        out.push_str(
+            &(c0..=c1)
+                .filter_map(|c| self.rs.columns.get(c))
+                .map(|c| fmt.field(c))
+                .collect::<Vec<_>>()
+                .join(&sep),
+        );
+        out.push('\n');
+        for r in r0..=r1 {
+            out.push_str(
+                &(c0..=c1)
+                    .map(|c| {
+                        self.cell(r, c)
+                            .and_then(|v| v.as_deref())
+                            .map(|s| fmt.field(s))
+                            .unwrap_or_default()
+                    })
+                    .collect::<Vec<_>>()
+                    .join(&sep),
+            );
+            out.push('\n');
+        }
+        out
+    }
+
+    /// Number of cells the selection covers, for status feedback.
+    pub fn selection_size(&self) -> (usize, usize) {
+        let ((r0, c0), (r1, c1)) = self.selection_bounds();
+        (r1 - r0 + 1, c1 - c0 + 1)
     }
 
     pub fn move_sel(&mut self, dr: i32, dc: i32) {

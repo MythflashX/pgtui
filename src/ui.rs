@@ -256,8 +256,14 @@ fn draw_editor(f: &mut Frame, app: &mut App, area: Rect) {
         let mut col = editor.scroll_col;
         let mut width_used = 0usize;
         while col < chars.len() && width_used < text_w {
-            let c = chars[col];
-            let cw = c.width().unwrap_or(1);
+            // Never hand a control character to the terminal: it would move the
+            // cursor by its own rules and desync the frame. Input is normalised
+            // already, so this only catches older history entries.
+            let (c, cw) = match chars[col] {
+                '\t' => ('\u{2192}', 1),
+                c if c.is_control() => ('\u{00b7}', 1),
+                c => (c, c.width().unwrap_or(1)),
+            };
             let mut style = styles.get(col).copied().unwrap_or_default();
             if let Some(((sr, sc), (er, ec))) = selection {
                 let in_sel = (idx > sr || (idx == sr && col >= sc))

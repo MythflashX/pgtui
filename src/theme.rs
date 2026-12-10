@@ -41,19 +41,9 @@ pub const SECONDARY_TEXT: Color = Color::Rgb(0x69, 0x78, 0x8A);
 pub const MUTED_TEXT: Color = Color::Rgb(0x8C, 0x91, 0x9A);
 pub const BORDER: Color = Color::Rgb(0x26, 0x37, 0x47);
 
-/// A 45-degree chamfer on the top-left and bottom-right corners, the way the
-/// mock cuts its panels. `╱` is the closest the box-drawing set gets to the
-/// CSS `clip-path` bevel.
-pub const CHAMFER: border::Set = border::Set {
-    top_left: "╱",
-    top_right: "┐",
-    bottom_left: "└",
-    bottom_right: "╱",
-    vertical_left: "│",
-    vertical_right: "│",
-    horizontal_top: "─",
-    horizontal_bottom: "─",
-};
+/// Panel frame. Square corners: the terminal grid has no half-cell, so a
+/// drawn-in bevel never lines up with the lines it is cutting.
+pub const PANEL: border::Set = border::PLAIN;
 
 /// Panel frame colour. Focus is shown in cyber yellow; everything else sits in
 /// the dim structural red so the focused pane is unmistakable at a glance.

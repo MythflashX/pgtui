@@ -34,14 +34,24 @@ are first-class; nothing requires the mouse.
  NORMAL  ■ LOCAL/APP_DB // EXEC: OK (14 ms)     [CTRL+ENTER] RUN  [F5] EXEC  [/] FIND  [?] HELP  [:] CMD
 ```
 
-The look is a Cyberpunk 2077 HUD: near-black panels with 45-degree chamfered
-corners, cyber yellow for whatever you act on, red for structure, cyan for
-machine-reported numbers, orange for `NULL`. The whole palette lives in
-[`src/theme.rs`](src/theme.rs) — retune it there and the entire UI follows.
+The look is a Cyberpunk 2077 HUD: near-black panels, cyber yellow for whatever
+you act on, red for structure, cyan for machine-reported numbers, orange for
+`NULL`. The whole palette lives in [`src/theme.rs`](src/theme.rs) — retune it
+there and the entire UI follows.
 
 The top bar is live telemetry, not decoration: the host and port come from the
 active connection's config, `PG` from `SHOW server_version`, and `RTT` from the
-real connection handshake. The four chips on the right are clickable.
+real connection handshake. On a narrow terminal the readouts drop off one at a
+time — `RTT`, then the version, then the host — so the action chips are never
+clipped.
+
+Clickable: the four header chips, the SQL tabs, the Results / Messages /
+History tabs, and the `[▾]` button that collapses the results panel. `Ctrl+b`
+does the same collapse from the keyboard. Collapsed, the panel keeps its tab
+strip, so one click brings it back with the tab you picked.
+
+> If you run pgtui **inside tmux**, `Ctrl+b` is tmux's own prefix key and never
+> reaches the app. Use the `[▾]` button, or rebind the tmux prefix.
 
 ## Install
 
@@ -104,6 +114,7 @@ Press `?` anywhere for the full list.
 | `Ctrl+h` `Ctrl+j` `Ctrl+k` `Ctrl+l` | Move between panes: left, down, up, right |
 | `Ctrl+p` | Connection picker (most recently used first) |
 | `Ctrl+e` | Toggle / focus the explorer |
+| `Ctrl+b` | Collapse / expand the results panel |
 | `Ctrl+o` | Cycle focus: editor → results → explorer |
 | `Ctrl+t` / `Ctrl+w` | New / close SQL tab |
 | `Tab` / `Shift+Tab` | Next / previous SQL tab |

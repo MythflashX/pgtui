@@ -10,7 +10,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use crate::app::{App, ConnState, Focus, HeaderAction, MessageLevel, MiniKind, Overlay, ResultsTab};
 use crate::editor::Mode;
 use crate::highlight::{line_styles, LexState};
-use crate::theme::{self, CHAMFER};
+use crate::theme::{self, PANEL};
 use crate::tree::NodeKind;
 use crate::util::{centered_rect, human_duration, SPINNER};
 
@@ -19,8 +19,8 @@ use crate::util::{centered_rect, human_duration, SPINNER};
 const EXPLORER_W: u16 = 34;
 
 pub fn draw(f: &mut Frame, app: &mut App) {
-    // Paint the whole terminal first so the chamfer cut-outs and panel gaps
-    // show the deep background rather than whatever was there before.
+    // Paint the whole terminal first so the gutters between panels show the
+    // deep background rather than whatever was there before.
     f.render_widget(
         Block::default().style(Style::default().bg(theme::MAIN_BG)),
         f.area(),
@@ -51,10 +51,19 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         (None, main)
     };
 
+    // Collapsed, the results panel keeps only its tab strip so the tabs stay
+    // reachable and the editor takes the reclaimed height.
     let right = Layout::default()
         .direction(Direction::Vertical)
         .spacing(1)
-        .constraints([Constraint::Min(5), Constraint::Percentage(42)])
+        .constraints([
+            Constraint::Min(5),
+            if app.show_results {
+                Constraint::Percentage(42)
+            } else {
+                Constraint::Length(1)
+            },
+        ])
         .split(right_area);
 
     if let Some(area) = tree_area {
@@ -94,11 +103,11 @@ fn hud_line<'a>(left: Vec<Span<'a>>, right: Vec<Span<'a>>, width: u16, bg: Color
     Line::from(spans)
 }
 
-/// A chamfered panel frame. Returns the inner area to draw into.
+/// A framed panel. Returns the inner area to draw into.
 fn panel(f: &mut Frame, area: Rect, focused: bool) -> Rect {
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_set(CHAMFER)
+        .border_set(PANEL)
         .border_style(theme::frame(focused))
         .style(Style::default().bg(theme::PANEL_BG));
     let inner = block.inner(area);
@@ -149,46 +158,8 @@ fn draw_header(f: &mut Frame, app: &mut App, area: Rect) {
         ("■ ", "NO LINK", theme::MUTED_TEXT)
     };
 
-    let mut left = vec![
-        Span::styled(" PGTUI ", theme::chip(theme::CYBER_YELLOW)),
-        Span::styled(
-            format!(" // v{} ", env!("CARGO_PKG_VERSION")),
-            theme::label(theme::CYBER_RED),
-        ),
-        Span::styled(dot, Style::default().fg(state_color)),
-        Span::styled(state_label, theme::label(state_color)),
-        Span::styled("  HOST: ", theme::dim()),
-    ];
-
-    // Real connection target, straight from the config of the active link.
-    let target = match &app.active {
-        Some((conn, db)) => match app.cfg.connections.iter().find(|c| &c.name == conn) {
-            Some(cc) => format!("{conn}/{db} @ {}:{}", cc.host, cc.port),
-            None => format!("{conn}/{db}"),
-        },
-        None => "—".to_string(),
-    };
-    left.push(Span::styled(
-        target,
-        Style::default().fg(theme::PRIMARY_TEXT),
-    ));
-
-    if let Some(ver) = app.active.as_ref().and_then(|k| app.server_version.get(k)) {
-        left.push(sep());
-        left.push(Span::styled(
-            format!("PG {ver}"),
-            Style::default().fg(theme::PRIMARY_CYAN),
-        ));
-    }
-    if let Some(rtt) = app.rtt {
-        left.push(sep());
-        left.push(Span::styled(
-            format!("RTT {}", human_duration(rtt)),
-            theme::dim(),
-        ));
-    }
-
-    // Action chips, right aligned. Their rects are recorded so clicks work.
+    // Action chips first: they are the part that must never be clipped, so
+    // they claim their width and the readouts fill whatever is left.
     const CHIPS: &[(HeaderAction, &str)] = &[
         (HeaderAction::Open, " OPEN "),
         (HeaderAction::Export, " EXPORT "),
@@ -209,6 +180,63 @@ fn draw_header(f: &mut Frame, app: &mut App, area: Rect) {
             _ => theme::chip_outline(),
         };
         right.push(Span::styled(*label, style));
+    }
+
+    let mut left = vec![
+        Span::styled(" PGTUI ", theme::chip(theme::CYBER_YELLOW)),
+        Span::styled(
+            format!(" // v{} ", env!("CARGO_PKG_VERSION")),
+            theme::label(theme::CYBER_RED),
+        ),
+        Span::styled(dot, Style::default().fg(state_color)),
+        Span::styled(state_label, theme::label(state_color)),
+    ];
+
+    // Readouts are added longest-lived first and only while they fit, so a
+    // narrow terminal sheds RTT, then the version, then the host — instead of
+    // shoving the action chips off the right edge.
+    let budget = (bar.width as usize).saturating_sub(span_width(&right));
+    let push_if_fits = |left: &mut Vec<Span>, spans: Vec<Span<'static>>| {
+        if span_width(left) + span_width(&spans) <= budget {
+            left.extend(spans);
+        }
+    };
+
+    let target = match &app.active {
+        Some((conn, db)) => match app.cfg.connections.iter().find(|c| &c.name == conn) {
+            Some(cc) => format!("{conn}/{db} @ {}:{}", cc.host, cc.port),
+            None => format!("{conn}/{db}"),
+        },
+        None => "—".to_string(),
+    };
+    push_if_fits(
+        &mut left,
+        vec![
+            Span::styled("  HOST: ", theme::dim()),
+            Span::styled(target, Style::default().fg(theme::PRIMARY_TEXT)),
+        ],
+    );
+
+    if let Some(ver) = app.active.as_ref().and_then(|k| app.server_version.get(k)) {
+        push_if_fits(
+            &mut left,
+            vec![
+                sep(),
+                Span::styled(
+                    format!("PG {ver}"),
+                    Style::default().fg(theme::PRIMARY_CYAN),
+                ),
+            ],
+        );
+    }
+    if let Some(rtt) = app.rtt {
+        push_if_fits(
+            &mut left,
+            vec![
+                sep(),
+                Span::styled(format!("RTT {}", human_duration(rtt)), theme::dim()),
+            ],
+        );
     }
 
     // Record hit boxes from the right edge inward, mirroring the span order.
@@ -510,7 +538,9 @@ fn draw_editor(f: &mut Frame, app: &mut App, area: Rect) {
         Block::default().style(Style::default().bg(theme::SECONDARY_PANEL)),
         rows[0],
     );
+    app.editor_tab_rects.clear();
     let mut tabs: Vec<Span> = Vec::new();
+    let mut tx = rows[0].x;
     for (i, t) in app.tabs.iter().enumerate() {
         let active = i == app.active_tab;
         let style = if active {
@@ -523,7 +553,19 @@ fn draw_editor(f: &mut Frame, app: &mut App, area: Rect) {
                 .fg(theme::MUTED_TEXT)
                 .bg(theme::SECONDARY_PANEL)
         };
-        tabs.push(Span::styled(format!(" ▮ {}.sql ", t.name), style));
+        let text = format!(" ▮ {}.sql ", t.name);
+        let w = text.width() as u16;
+        app.editor_tab_rects.push((
+            Rect {
+                x: tx,
+                y: rows[0].y,
+                width: w,
+                height: 1,
+            },
+            i,
+        ));
+        tx += w;
+        tabs.push(Span::styled(text, style));
     }
     let name = app.tabs[app.active_tab].name.to_uppercase();
     f.render_widget(
@@ -718,6 +760,13 @@ fn draw_editor(f: &mut Frame, app: &mut App, area: Rect) {
 
 fn draw_results(f: &mut Frame, app: &mut App, area: Rect) {
     let focused = app.focus == Focus::Results;
+
+    // Collapsed: just the tab strip, no frame, sitting flush under the editor.
+    if !app.show_results {
+        draw_results_tabs(f, app, area);
+        return;
+    }
+
     let inner = panel(f, area, focused);
     if inner.height < 2 {
         return;
@@ -739,18 +788,42 @@ fn draw_results(f: &mut Frame, app: &mut App, area: Rect) {
         .constraints(constraints)
         .split(inner);
 
-    // Tab strip + execution telemetry.
+    draw_results_tabs(f, app, rows[0]);
+
+    let body = rows[1];
+    f.render_widget(
+        Block::default().style(Style::default().bg(theme::PANEL_BG)),
+        body,
+    );
+    match app.results_tab {
+        ResultsTab::Results => draw_grid(f, app, body, focused),
+        ResultsTab::Messages => draw_messages(f, app, body),
+        ResultsTab::History => draw_history(f, app, body, focused),
+    }
+
+    if show_inspector {
+        draw_inspector(f, app, rows[2]);
+    }
+}
+
+/// The Results / Messages / History strip, plus execution telemetry and the
+/// collapse button. Each tab's rect is recorded so it can be clicked, and the
+/// strip is drawn identically whether the panel is open or collapsed.
+fn draw_results_tabs(f: &mut Frame, app: &mut App, area: Rect) {
     f.render_widget(
         Block::default().style(Style::default().bg(theme::SECONDARY_PANEL)),
-        rows[0],
+        area,
     );
+
+    app.results_tab_rects.clear();
     let mut tabs: Vec<Span> = Vec::new();
+    let mut x = area.x;
     for (tab, label) in [
         (ResultsTab::Results, "RESULTS"),
         (ResultsTab::Messages, "MESSAGES"),
         (ResultsTab::History, "HISTORY"),
     ] {
-        let active = app.results_tab == tab;
+        let active = app.results_tab == tab && app.show_results;
         let style = if active {
             Style::default()
                 .fg(theme::CYBER_YELLOW)
@@ -761,7 +834,19 @@ fn draw_results(f: &mut Frame, app: &mut App, area: Rect) {
                 .fg(theme::MUTED_TEXT)
                 .bg(theme::SECONDARY_PANEL)
         };
-        tabs.push(Span::styled(format!("  {label}  "), style));
+        let text = format!("  {label}  ");
+        let w = text.width() as u16;
+        app.results_tab_rects.push((
+            Rect {
+                x,
+                y: area.y,
+                width: w,
+                height: 1,
+            },
+            tab,
+        ));
+        x += w;
+        tabs.push(Span::styled(text, style));
     }
 
     let mut right: Vec<Span> = Vec::new();
@@ -801,25 +886,32 @@ fn draw_results(f: &mut Frame, app: &mut App, area: Rect) {
             ));
         }
     }
-    f.render_widget(
-        Paragraph::new(hud_line(tabs, right, rows[0].width, theme::SECONDARY_PANEL)),
-        rows[0],
-    );
 
-    let body = rows[1];
-    f.render_widget(
-        Block::default().style(Style::default().bg(theme::PANEL_BG)),
-        body,
-    );
-    match app.results_tab {
-        ResultsTab::Results => draw_grid(f, app, body, focused),
-        ResultsTab::Messages => draw_messages(f, app, body),
-        ResultsTab::History => draw_history(f, app, body, focused),
-    }
+    // Collapse / expand button, pinned to the right edge.
+    let toggle = if app.show_results {
+        " [▾] "
+    } else {
+        " [▸] "
+    };
+    let toggle_w = toggle.width() as u16;
+    right.push(Span::styled(
+        toggle,
+        Style::default()
+            .fg(theme::ON_CYBER_YELLOW)
+            .bg(theme::CYBER_YELLOW)
+            .add_modifier(Modifier::BOLD),
+    ));
+    app.results_toggle_rect = Rect {
+        x: area.x + area.width.saturating_sub(toggle_w),
+        y: area.y,
+        width: toggle_w,
+        height: 1,
+    };
 
-    if show_inspector {
-        draw_inspector(f, app, rows[2]);
-    }
+    f.render_widget(
+        Paragraph::new(hud_line(tabs, right, area.width, theme::SECONDARY_PANEL)),
+        area,
+    );
 }
 
 fn draw_grid(f: &mut Frame, app: &mut App, area: Rect, focused: bool) {
@@ -1353,7 +1445,7 @@ fn overlay_panel(f: &mut Frame, w: u16, h: u16, title: &str) -> Rect {
     f.render_widget(Clear, area);
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_set(CHAMFER)
+        .border_set(PANEL)
         .title(Span::styled(
             format!(" {title} "),
             Style::default()
@@ -1442,6 +1534,7 @@ fn draw_help(f: &mut Frame) {
         ("CTRL+P", "Connection picker"),
         ("CTRL+H/J/K/L", "Move between panes (left/down/up/right)"),
         ("CTRL+E", "Toggle / focus explorer"),
+        ("CTRL+B", "Collapse / expand the results panel"),
         ("CTRL+O", "Cycle focus editor → results → explorer"),
         ("CTRL+T / CTRL+W", "New / close SQL tab"),
         ("TAB / SHIFT+TAB", "Next / previous SQL tab"),

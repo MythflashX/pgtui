@@ -114,6 +114,9 @@ pub struct App {
     pub active_tab: usize,
     pub tree: Tree,
     pub show_tree: bool,
+    /// Results panel expanded. When collapsed only its tab strip is drawn, so
+    /// the editor gets the height and the tabs stay clickable.
+    pub show_results: bool,
     pub focus: Focus,
     pub results_tab: ResultsTab,
     pub grid: Option<Grid>,
@@ -145,6 +148,10 @@ pub struct App {
     pub spinner_idx: usize,
     // Layout rects captured at render time, used for mouse hit testing.
     pub header_chips: Vec<(Rect, HeaderAction)>,
+    pub results_tab_rects: Vec<(Rect, ResultsTab)>,
+    /// The `[▾]` / `[▸]` button that collapses the results panel.
+    pub results_toggle_rect: Rect,
+    pub editor_tab_rects: Vec<(Rect, usize)>,
     pub tree_rect: Rect,
     pub editor_rect: Rect,
     pub editor_text_origin: (u16, u16, u16), // (x, y, gutter_width)
@@ -179,6 +186,7 @@ impl App {
             tabs: vec![Editor::new("query1".into(), vim)],
             active_tab: 0,
             show_tree: true,
+            show_results: true,
             focus: Focus::Editor,
             results_tab: ResultsTab::Results,
             grid: None,
@@ -206,6 +214,9 @@ impl App {
             tab_counter: 1,
             spinner_idx: 0,
             header_chips: Vec::new(),
+            results_tab_rects: Vec::new(),
+            results_toggle_rect: Rect::default(),
+            editor_tab_rects: Vec::new(),
             tree_rect: Rect::default(),
             editor_rect: Rect::default(),
             editor_text_origin: (0, 0, 0),
@@ -331,6 +342,10 @@ impl App {
                         self.show_tree = true;
                         self.focus = Focus::Tree;
                     }
+                    return;
+                }
+                KeyCode::Char('b') => {
+                    self.toggle_results();
                     return;
                 }
                 KeyCode::Char('t') => {
@@ -595,6 +610,23 @@ impl App {
         };
         let via = copy_to_clipboard(&text);
         self.set_status(format!("Copied {what} via {via}"), false);
+    }
+
+    /// Collapse or expand the results panel. Collapsing while it holds focus
+    /// hands focus back to the editor, which is what gains the height.
+    pub fn toggle_results(&mut self) {
+        self.show_results = !self.show_results;
+        if !self.show_results && self.focus == Focus::Results {
+            self.focus = Focus::Editor;
+        }
+    }
+
+    /// Switch results tab from a click. Selecting a tab on the collapsed strip
+    /// expands the panel — otherwise the click would appear to do nothing.
+    fn select_results_tab(&mut self, tab: ResultsTab) {
+        self.results_tab = tab;
+        self.show_results = true;
+        self.focus = Focus::Results;
     }
 
     /// Run the command behind a HUD chip. Each one maps to an existing
@@ -988,7 +1020,12 @@ impl App {
                 Focus::Tree
             }
             (Focus::Tree, Dir::Right) => Focus::Editor,
-            (Focus::Editor, Dir::Down) => Focus::Results,
+            // Moving down onto a collapsed results panel reveals it, the same
+            // way moving left onto a hidden explorer does.
+            (Focus::Editor, Dir::Down) => {
+                self.show_results = true;
+                Focus::Results
+            }
             (Focus::Results, Dir::Up) => Focus::Editor,
             // Everything else is an edge: stay put rather than wrap around.
             (focus, _) => focus,
@@ -997,7 +1034,14 @@ impl App {
 
     fn cycle_focus(&mut self) {
         self.focus = match self.focus {
-            Focus::Editor => Focus::Results,
+            Focus::Editor if self.show_results => Focus::Results,
+            Focus::Editor => {
+                if self.show_tree {
+                    Focus::Tree
+                } else {
+                    Focus::Editor
+                }
+            }
             Focus::Results => {
                 if self.show_tree {
                     Focus::Tree
@@ -1563,13 +1607,32 @@ impl App {
         match m.kind {
             MouseEventKind::Down(_) => {
                 // HUD chips sit above every pane, so test them first.
-                if let Some((_, action)) = self
+                if let Some(action) = self
                     .header_chips
                     .iter()
                     .find(|(r, _)| hit(*r))
-                    .map(|(r, a)| (*r, *a))
+                    .map(|(_, a)| *a)
                 {
                     self.run_header_action(action);
+                } else if hit(self.results_toggle_rect) {
+                    self.toggle_results();
+                } else if let Some(tab) = self
+                    .results_tab_rects
+                    .iter()
+                    .find(|(r, _)| hit(*r))
+                    .map(|(_, t)| *t)
+                {
+                    self.select_results_tab(tab);
+                } else if let Some(idx) = self
+                    .editor_tab_rects
+                    .iter()
+                    .find(|(r, _)| hit(*r))
+                    .map(|(_, i)| *i)
+                {
+                    if idx < self.tabs.len() {
+                        self.active_tab = idx;
+                        self.focus = Focus::Editor;
+                    }
                 } else if self.show_tree && hit(self.tree_rect) {
                     self.focus = Focus::Tree;
                     let row = (m.row.saturating_sub(self.tree_rect.y + 1)) as usize

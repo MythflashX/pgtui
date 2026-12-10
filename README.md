@@ -14,20 +14,34 @@ Starts in ~15 ms, idles at ~6 MB, ships as a single 2 MB binary. Vim motions
 are first-class; nothing requires the mouse.
 
 ```
-┌ Explorer ──────────────┐  query1 │ query2
-│ ● local                │┌ SQL — query1 ─────────────────────────────────┐
-│   🗄 app_db             ││ 1 SELECT id, username, email                  │
-│     ◇ public           ││ 2 FROM users                                  │
-│       ▾ tables (12)    ││ 3 WHERE email IS NOT NULL;                    │
-│           ▤ users      │└───────────────────────────────────────────────┘
-│           ▤ orders     │┌───────────────────────────────────────────────┐
-│       ▸ views (3)      ││  Results │ Messages │ History                 │
-│   🗄 analytics         ││id  username email                             │
-│                        ││1   alice    alice@test.com                    │
-│                        ││2   bob      bob@test.com                      │
-└────────────────────────┘└───────────────────────────────────────────────┘
- NORMAL  ● local/app_db  2 row(s) · 14 ms                      ?:help  ::cmd
+ PGTUI  // v0.1.0 ■ CONNECTED  HOST: local/app_db @ localhost:5432 // PG 17.8 // RTT 10 ms   OPEN  EXPORT  EXPLAIN  ▶ RUN [F5]
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╱────────────────────────┐ ╱───────────────────────────────────────────────────────────────────────────────────────────┐
+│[EXPLORER] 12 DBS NODE:01│ │ ▮ query1.sql                                                       SQL — QUERY1 │ UTF-8 │
+│⌕ Filter databases [/]   │ │01 │ SELECT id, username, email                                                      │
+│▌▾ ■ local         :5432 │ │02 │ FROM users                                                                      │
+│  ▾ ▣ app_db             │ │03 │ WHERE email IS NOT NULL;                                                        │
+│    ◈ public             │ └───────────────────────────────────────────────────────────────────────────────────╱
+│      ▸ tables (12)      │
+│        ▤ users          │ ╱───────────────────────────────────────────────────────────────────────────────────┐
+│        ▤ orders         │ │  RESULTS    MESSAGES    HISTORY                                    2 ROWS // 14 ms │
+│      ▸ views (3)        │ │ID │USERNAME │EMAIL          │                                                     │
+│  ▸ ▣ analytics          │ │─────────────────────────────────────────────────────────────────────────────────── │
+│                         │ │1  │alice    │alice@test.com │                                                     │
+│                         │ │2  │bob      │NULL           │                                                     │
+│                         │ │[CELL] alice                                           ROW 1 / COL 2               │
+└─────────────────────────╱ └───────────────────────────────────────────────────────────────────────────────────╱
+ NORMAL  ■ LOCAL/APP_DB // EXEC: OK (14 ms)     [CTRL+ENTER] RUN  [F5] EXEC  [/] FIND  [?] HELP  [:] CMD
 ```
+
+The look is a Cyberpunk 2077 HUD: near-black panels with 45-degree chamfered
+corners, cyber yellow for whatever you act on, red for structure, cyan for
+machine-reported numbers, orange for `NULL`. The whole palette lives in
+[`src/theme.rs`](src/theme.rs) — retune it there and the entire UI follows.
+
+The top bar is live telemetry, not decoration: the host and port come from the
+active connection's config, `PG` from `SHOW server_version`, and `RTT` from the
+real connection handshake. The four chips on the right are clickable.
 
 ## Install
 
@@ -137,8 +151,14 @@ Selecting a database makes it the active one for queries.
 ### Results
 
 `h j k l` move by cell, `gg`/`G` first/last row, `0`/`$` first/last column,
-`Ctrl+d`/`Ctrl+u` half page, `y` copy the cell, `Y` copy the row as TSV.
-`[` and `]` switch between Results, Messages, and History.
+`Ctrl+d`/`Ctrl+u` half page. `[` and `]` switch between Results, Messages, and
+History.
+
+`v` starts a cell-wise visual selection, `V` a row-wise one, and `a` selects
+the whole result set; the selection is highlighted as you extend it. `y` copies
+it as TSV and `Y` as CSV — a single cell copies bare, anything larger gets a
+header row. The strip under the grid shows the cell under the cursor and its
+position.
 
 In History: `Enter` loads a query into the editor, `r` re-runs it, `y` copies
 it, `/` filters. History persists across sessions in

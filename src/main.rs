@@ -6,6 +6,7 @@ mod highlight;
 mod history;
 mod results;
 mod sqlsplit;
+mod theme;
 mod tree;
 mod ui;
 mod util;

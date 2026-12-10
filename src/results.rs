@@ -89,15 +89,6 @@ impl Grid {
             .map(|c| c.clone().unwrap_or_else(|| "NULL".into()))
     }
 
-    pub fn selected_row_tsv(&self) -> Option<String> {
-        self.rs.rows.get(self.sel_row).map(|r| {
-            r.iter()
-                .map(|c| c.clone().unwrap_or_default())
-                .collect::<Vec<_>>()
-                .join("\t")
-        })
-    }
-
     pub fn start_visual(&mut self, mode: SelMode) {
         self.anchor = Some((self.sel_row, self.sel_col));
         self.sel_mode = mode;

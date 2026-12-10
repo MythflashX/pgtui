@@ -46,6 +46,16 @@ pub enum Overlay {
     Picker { sel: usize },
 }
 
+/// Clickable action chips in the top HUD. Each one is a shortcut to a command
+/// that already exists; the chip is just a second way to reach it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeaderAction {
+    Open,
+    Export,
+    Explain,
+    Run,
+}
+
 #[derive(Debug, Clone)]
 pub enum AfterConnect {
     SetActive,
@@ -123,12 +133,18 @@ pub struct App {
     pub status: Option<(String, bool)>,
     pub last_stats: Option<(u64, std::time::Duration)>,
     pub txn_open: bool,
+    /// `server_version` per live connection, shown in the HUD.
+    pub server_version: HashMap<ConnKey, String>,
+    /// How long the last connection handshake took — the HUD's RTT readout.
+    pub rtt: Option<std::time::Duration>,
+    connect_started: HashMap<ConnKey, Instant>,
     pw_cache: HashMap<String, String>,
     pub db_tx: UnboundedSender<DbEvent>,
     pub should_quit: bool,
     tab_counter: usize,
     pub spinner_idx: usize,
     // Layout rects captured at render time, used for mouse hit testing.
+    pub header_chips: Vec<(Rect, HeaderAction)>,
     pub tree_rect: Rect,
     pub editor_rect: Rect,
     pub editor_text_origin: (u16, u16, u16), // (x, y, gutter_width)
@@ -181,11 +197,15 @@ impl App {
             status: None,
             last_stats: None,
             txn_open: false,
+            server_version: HashMap::new(),
+            rtt: None,
+            connect_started: HashMap::new(),
             pw_cache: HashMap::new(),
             db_tx,
             should_quit: false,
             tab_counter: 1,
             spinner_idx: 0,
+            header_chips: Vec::new(),
             tree_rect: Rect::default(),
             editor_rect: Rect::default(),
             editor_text_origin: (0, 0, 0),
@@ -575,6 +595,23 @@ impl App {
         };
         let via = copy_to_clipboard(&text);
         self.set_status(format!("Copied {what} via {via}"), false);
+    }
+
+    /// Run the command behind a HUD chip. Each one maps to an existing
+    /// keyboard path rather than introducing new behaviour.
+    fn run_header_action(&mut self, action: HeaderAction) {
+        match action {
+            HeaderAction::Open => self.overlay = Some(Overlay::Picker { sel: 0 }),
+            HeaderAction::Export => {
+                self.open_minibuffer(MiniKind::Command, ":");
+                if let Some(mb) = &mut self.minibuffer {
+                    mb.input = "export ".to_string();
+                    mb.cursor = mb.input.chars().count();
+                }
+            }
+            HeaderAction::Explain => self.run_command("explain".to_string()),
+            HeaderAction::Run => self.run_query(None),
+        }
     }
 
     pub fn toggle_mouse(&mut self) {
@@ -1106,6 +1143,7 @@ impl App {
         );
         self.conns.insert(key.clone(), handle);
         self.conn_states.insert(key.clone(), ConnState::Connecting);
+        self.connect_started.insert(key.clone(), Instant::now());
         self.pending.entry(key.clone()).or_default().extend(intents);
         self.set_status(format!("Connecting to {conn}/{db}…"), false);
     }
@@ -1283,6 +1321,16 @@ impl App {
         match ev {
             DbEvent::Connected { key } => {
                 self.conn_states.insert(key.clone(), ConnState::Connected);
+                if let Some(started) = self.connect_started.remove(&key) {
+                    self.rtt = Some(started.elapsed());
+                }
+                // Ask once for the server version so the HUD can report it.
+                if let Some(h) = self.conns.get(&key) {
+                    h.send(DbRequest::Query {
+                        sql: db::SERVER_VERSION_SQL.to_string(),
+                        purpose: Purpose::ServerVersion,
+                    });
+                }
                 self.push_message(
                     MessageLevel::Info,
                     format!("Connected to {}/{}", key.0, key.1),
@@ -1367,6 +1415,13 @@ impl App {
                 Purpose::User { sql } => {
                     self.busy_since = None;
                     self.finish_user_query(&key, sql, outcome, elapsed);
+                }
+                Purpose::ServerVersion => {
+                    if let Ok(out) = outcome {
+                        if let Some(v) = first_column(&out).into_iter().next() {
+                            self.server_version.insert(key.clone(), v);
+                        }
+                    }
                 }
                 Purpose::ListDatabases => {
                     if let Ok(out) = outcome {
@@ -1507,7 +1562,15 @@ impl App {
         };
         match m.kind {
             MouseEventKind::Down(_) => {
-                if self.show_tree && hit(self.tree_rect) {
+                // HUD chips sit above every pane, so test them first.
+                if let Some((_, action)) = self
+                    .header_chips
+                    .iter()
+                    .find(|(r, _)| hit(*r))
+                    .map(|(r, a)| (*r, *a))
+                {
+                    self.run_header_action(action);
+                } else if self.show_tree && hit(self.tree_rect) {
                     self.focus = Focus::Tree;
                     let row = (m.row.saturating_sub(self.tree_rect.y + 1)) as usize
                         + self.tree.scroll;

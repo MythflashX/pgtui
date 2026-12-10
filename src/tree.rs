@@ -221,6 +221,15 @@ impl Tree {
 
     // ---- population helpers -------------------------------------------------
 
+    /// Databases discovered under a server, for the explorer's `N DBS` badge.
+    pub fn db_count(&self, conn: &str) -> usize {
+        self.roots
+            .iter()
+            .find(|n| matches!(&n.kind, NodeKind::Server { conn: c } if c == conn))
+            .map(|n| n.children.len())
+            .unwrap_or(0)
+    }
+
     fn find_server_mut(&mut self, conn: &str) -> Option<&mut Node> {
         self.roots
             .iter_mut()

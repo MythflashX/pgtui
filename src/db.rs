@@ -15,6 +15,8 @@ pub type ConnKey = (String, String);
 pub enum Purpose {
     /// A user-initiated query from the editor (or history re-run).
     User { sql: String },
+    /// `SHOW server_version`, issued once per connection for the HUD readout.
+    ServerVersion,
     ListDatabases,
     ListSchemas { db: String },
     ListRelations { db: String, schema: String },
@@ -327,6 +329,8 @@ pub fn is_password_rejected(error: &str) -> bool {
 }
 
 // ---- catalog queries --------------------------------------------------------
+
+pub const SERVER_VERSION_SQL: &str = "SHOW server_version";
 
 pub const LIST_DATABASES_SQL: &str =
     "SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate ORDER BY 1";

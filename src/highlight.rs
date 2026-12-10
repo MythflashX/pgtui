@@ -1,4 +1,6 @@
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
+
+use crate::theme;
 
 // Lexer state carried across lines (block comments and dollar-quoted strings span lines).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -26,19 +28,19 @@ enum Tok {
 
 fn style_for(tok: Tok) -> Style {
     match tok {
-        Tok::Plain => Style::default().fg(Color::Reset),
+        Tok::Plain => Style::default().fg(theme::PRIMARY_TEXT),
         Tok::Keyword => Style::default()
-            .fg(Color::Magenta)
+            .fg(theme::CYBER_YELLOW)
             .add_modifier(Modifier::BOLD),
-        Tok::String => Style::default().fg(Color::Green),
-        Tok::Number => Style::default().fg(Color::Yellow),
+        Tok::String => Style::default().fg(theme::SUCCESS),
+        Tok::Number => Style::default().fg(theme::PRIMARY_CYAN),
         Tok::Comment => Style::default()
-            .fg(Color::DarkGray)
+            .fg(theme::MUTED_TEXT)
             .add_modifier(Modifier::ITALIC),
-        Tok::Ident => Style::default().fg(Color::Cyan),
-        Tok::Operator => Style::default().fg(Color::LightBlue),
-        Tok::Function => Style::default().fg(Color::Blue),
-        Tok::Type => Style::default().fg(Color::LightCyan),
+        Tok::Ident => Style::default().fg(theme::ON_PRIMARY_CONTAINER),
+        Tok::Operator => Style::default().fg(theme::SECONDARY_ORANGE),
+        Tok::Function => Style::default().fg(theme::CYBER_RED),
+        Tok::Type => Style::default().fg(theme::PRIMARY_CYAN),
     }
 }
 
